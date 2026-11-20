@@ -122,10 +122,30 @@ function projectHint(repo) {
   const root = repositoryRoot(repo.path);
   if (!root) return [{ text: "Path unavailable", paint: yellow }];
   const upstream = upstreamAt(root);
+  const monochrome = settings.theme === "monochrome";
+  const paintUpstream = monochrome ? dim : text => color("38;5;151", text);
+  const paintPath = monochrome ? dim : text => color("38;5;253", text);
+  const status = git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch", "--ahead-behind", "-uall"], root);
+  let summary = "Status unavailable";
+  let paintStatus = yellow;
+  if (status.status === 0) {
+    const [header, ...entries] = status.stdout.split("\0");
+    let changed = 0;
+    for (let i = 0; i < entries.length && entries[i]; i++) {
+      changed++;
+      if (/[RC]/.test(entries[i].slice(0, 2))) i++;
+    }
+    const ahead = upstream === "no upstream" || header.endsWith(" [gone]")
+      ? "–"
+      : Number(header.match(/\[(?:ahead (\d+))(?:, behind \d+)?\]$/)?.[1] || 0);
+    summary = `${changed} ${changed === 1 ? "file" : "files"} / ↑${ahead}`;
+    paintStatus = monochrome ? bold : text => color("38;5;222", text);
+  }
   return [
-    { text: branchAt(root), paint: accent },
-    { text: " / " + upstream, paint: upstream === "no upstream" ? yellow : cyan },
-    { text: "  |  " + root, paint: cyan, folder: root },
+    { text: summary, paint: paintStatus, width: Math.max(18, summary.length + 2) },
+    { text: branchAt(root), paint: accent, branchColumn: true },
+    { text: " / " + upstream, paint: upstream === "no upstream" ? yellow : paintUpstream, branchColumn: true },
+    { text: "  |  " + root, paint: paintPath, folder: root },
   ];
 }
 
@@ -307,19 +327,19 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
         const room = width - 3 - shortcut.length;
         const repository = Array.isArray(item.hint);
         const nameWidth = Math.min(24, Math.max(8, Math.floor(room * 0.23)));
-        const branchWidth = Math.min(24, Math.max(6, Math.floor(room * 0.22)));
+        const statusWidth = repository ? item.hint[0]?.width || 0 : 0;
+        const branchWidth = Math.min(24, Math.max(6, Math.floor((room - statusWidth) * 0.22)));
         const name = truncate(item.label, Math.min(repository ? nameWidth : 32, room));
         const label = repository ? name.padEnd(Math.min(nameWidth, room)) : name;
         const hintRoom = room - label.length - 2;
         const parts = Array.isArray(item.hint) ? item.hint : [{ text: item.hint || "", paint: dim }];
         let remaining = Math.max(0, hintRoom);
         let hint = "", paintedHint = "";
-        for (const [index, { text, paint, folder }] of parts.entries()) {
+        for (const { text, paint, folder, width: partWidth, branchColumn } of parts) {
           if (remaining < 4 || !text) break;
-          const column = repository && parts.length === 3 && index < 2
-            ? Math.min(remaining, branchWidth + (index === 1 ? 3 : 0))
-            : remaining;
-          const segment = repository && parts.length === 3 && index < 2
+          const fixedWidth = partWidth || (branchColumn && branchWidth + (text.startsWith(" / ") ? 3 : 0));
+          const column = Math.min(remaining, fixedWidth || remaining);
+          const segment = fixedWidth
             ? truncate(text, column).padEnd(column)
             : truncate(text, column);
           if (isHome && folder) {
@@ -342,7 +362,7 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
       items.slice(first, Math.min(repoCount, first + capacity))
         .forEach((item, offset) => drawItem(item, first + offset));
       const shortcuts = isHome
-        ? [["A Add repository", "a"], ["E Edit", "e"], ["S Settings", "s"],
+        ? [["A Add repo", "a"], ["E Edit", "e"], ["S Settings", "s"],
            ["Q Quit", "q"], ["Enter shell", "\r"], ["Up/Down move"]]
         : confirmPreview
           ? [["Enter to save", "\r"], ["Q Back", "q"], ["Up/Down preview"]]
