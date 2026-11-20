@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { spawn, spawnSync } = require("node:child_process");
+const { version } = require("./package.json");
 
 const isWin = process.platform === "win32";
 const home = os.homedir();
@@ -22,6 +23,14 @@ const themes = {
   amber: { name: "Amber", primary: "38;5;220", secondary: "38;5;208", success: "38;5;114", danger: "38;5;203", warning: "38;5;227", muted: "38;5;245", selection: "48;5;94;1" },
   terracotta: { name: "Terracotta Orange", primary: "38;2;224;136;103", secondary: "38;2;246;173;134", success: "38;5;114", danger: "38;5;203", warning: "38;5;220", muted: "38;5;248", selection: "48;2;86;47;36;1", logoShadow: "38;2;151;84;64" },
   monochrome: { name: "Monochrome", primary: "37", secondary: "97", success: "37", danger: "37", warning: "37", muted: "90", selection: "48;5;238;1" },
+  red: { name: "Crimson Red", primary: "38;5;203", secondary: "38;5;210", success: "38;5;114", danger: "38;5;217", warning: "38;5;220", muted: "38;5;245", selection: "48;5;52;1", logoShadow: "38;5;124" },
+  pink: { name: "Rose Pink", primary: "38;5;212", secondary: "38;5;218", success: "38;5;114", danger: "38;5;203", warning: "38;5;220", muted: "38;5;245", selection: "48;5;89;1", logoShadow: "38;5;126" },
+  gradient: {
+    name: "Gradient", primary: "38;2;106;214;255", secondary: "38;2;225;151;255",
+    success: "38;5;114", danger: "38;5;203", warning: "38;5;220", muted: "38;5;245",
+    selection: "48;2;53;42;89;1", logoShadow: "38;2;74;58;108",
+    logoGradient: [[106, 214, 255], [245, 133, 221]],
+  },
 };
 
 function readSettings() {
@@ -144,23 +153,39 @@ function frame(title, subtitle = "", paintSubtitle = dim, backKey = "Esc", backH
   return cursorRowAfter(output);
 }
 
-function mainFrame(subtitle, width, margin, write) {
-  const shadow = activeTheme().logoShadow || activeTheme().muted;
-  const scale = width >= logo[0].length * 2 + 1 && (process.stdout.rows || 24) >= 24 ? 2 : 1;
+function renderWordmark(width, margin, scale) {
+  const theme = activeTheme();
+  const shadow = theme.logoShadow || theme.muted;
+  const gradientColors = (length) => {
+    const [start, end] = theme.logoGradient;
+    return Array.from({ length }, (_, column) => {
+      const progress = column / (length - 1);
+      const rgb = start.map((channel, i) => Math.round(channel + (end[i] - channel) * progress));
+      return `38;2;${rgb.join(";")}`;
+    });
+  };
   const face = logo.flatMap(line =>
     Array(scale).fill(Array.from(line, cell => cell.repeat(scale)).join("")),
   );
   const logoWidth = face[0].length + 1;
-  const wordmark = width >= logoWidth
+  const gradient = theme.logoGradient && gradientColors(logoWidth - 1);
+  return width >= logoWidth
     ? [...face, ""].map((line, row) => margin + Array.from(
         { length: logoWidth },
         (_, column) => {
-          if (line[column] === "\u2588") return cyan("\u2588");
+          if (line[column] === "\u2588") return color(gradient?.[column] || theme.primary, "\u2588");
           return face[row - 1]?.[column - 1] === "\u2588" ? color(shadow, "\u2592") : " ";
         },
-      ).join("")).join("\n")
-    : margin + cyan("GIT") + bold("DECK");
-  const output = `\n${wordmark}\n\n${margin}${cyan("Repositories")}\n${margin}${dim(truncate(subtitle, width))}\n\n`;
+      ).join(""))
+    : [margin + (gradient
+      ? gradientColors(7).map((code, i) => color(`1;${code}`, "GITDECK"[i])).join("")
+      : cyan("GIT") + bold("DECK"))];
+}
+
+function mainFrame(subtitle, width, margin, write, heading = "Repositories") {
+  const scale = width >= logo[0].length * 2 + 1 && (process.stdout.rows || 24) >= 24 ? 2 : 1;
+  const wordmark = renderWordmark(width, margin, scale).join("\n");
+  const output = `\n${wordmark}\n\n${margin}${cyan(heading)}\n${margin}${dim(truncate(subtitle, width))}\n\n`;
   write(output);
   return cursorRowAfter(output);
 }
@@ -231,7 +256,7 @@ function waitKey(message = "Press any key to continue") {
   });
 }
 
-async function choose(title, subtitle, items, selected = 0, isHome = false) {
+async function choose(title, subtitle, items, selected = 0, isHome = false, confirmPreview = false) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error("GitDeck requires an interactive terminal.");
   }
@@ -260,12 +285,20 @@ async function choose(title, subtitle, items, selected = 0, isHome = false) {
       const columns = process.stdout.columns || 80;
       const width = Math.max(8, columns - 5);
       const margin = "  ";
-      let row = isHome ? mainFrame(subtitle, width, margin, write) : frame(title, subtitle, dim, "Esc", hover === "back", write);
+      let row = isHome || confirmPreview
+        ? mainFrame(subtitle, width, margin, write, confirmPreview ? title : undefined)
+        : frame(title, subtitle, dim, "Esc", hover === "back", write);
       itemRows = [];
       folderLinks.clear();
       const rows = process.stdout.rows || 24;
       const repoCount = isHome ? items.length - 3 : items.length;
-      const capacity = Math.max(1, rows - row - 1);
+      const roomBelowHeader = rows - row;
+      const previewSpacing = 2;
+      const previewHeight = confirmPreview && width >= 24 && roomBelowHeader >= 3 + previewSpacing + 1
+        ? (roomBelowHeader >= repoCount + 5 + previewSpacing ? 5 : 3)
+        : 0;
+      const reservedRows = previewHeight ? previewHeight + previewSpacing : 1;
+      const capacity = Math.max(1, roomBelowHeader - reservedRows);
       const first = Math.max(0, Math.min(selected, repoCount - 1) - capacity + 1);
       const drawItem = (item, i) => {
         const rowForItem = row++;
@@ -311,20 +344,50 @@ async function choose(title, subtitle, items, selected = 0, isHome = false) {
       const shortcuts = isHome
         ? [["A Add repository", "a"], ["E Edit", "e"], ["S Settings", "s"],
            ["Q Quit", "q"], ["Enter shell", "\r"], ["Up/Down move"]]
-        : [["Up/Down move"], ["Enter select", "\r"], ["Q Back", "q"]];
+        : confirmPreview
+          ? [["Enter to save", "\r"], ["Q Back", "q"], ["Up/Down preview"]]
+          : [["Up/Down move"], ["Enter select", "\r"], ["Q Back", "q"]];
       footerLinks = [];
       const footerParts = [];
+      const versionLabel = isHome ? `v${version}` : "";
+      const footerWidth = versionLabel ? Math.max(0, width - versionLabel.length - 3) : width;
       let x = margin.length + 1;
       for (const [label, key] of shortcuts) {
-        if (x + label.length > margin.length + width + 1) break;
-        footerParts.push((key && hover === "key:" + key ? inverse : key === "a" ? green : key ? accent : dim)(label));
+        if (x + label.length > margin.length + footerWidth + 1) break;
+        footerParts.push((key && hover === "key:" + key ? inverse : key === "a" ? green : key || confirmPreview ? accent : dim)(label));
         if (key) footerLinks.push({ start: x, end: x + label.length, key });
         x += label.length + 3;
       }
-      const footerText = footerParts.join("   ");
-      if (row + 1 < rows) {
+      let footerText = footerParts.join("   ");
+      if (versionLabel) {
+        const spacing = Math.max(0, width - visibleText(footerText).length - versionLabel.length);
+        footerText += " ".repeat(spacing) + dim(versionLabel);
+      }
+      if (!previewHeight && row + 1 < rows) {
         write(margin + dim("\u2500".repeat(width)) + "\n");
         row++;
+      }
+      if (previewHeight) {
+        const previewWidth = Math.min(width, 68);
+        const monochrome = settings.theme === "monochrome";
+        const diffLines = [
+          ["-", "git status", activeTheme().danger, monochrome ? "48;5;235" : "48;5;52"],
+          ["+", "git status --short", activeTheme().success, monochrome ? "48;5;238" : "48;5;22"],
+        ];
+        const previewLines = [
+          `${cyan("Diff preview")}  ${dim("README.md")}`,
+          ...(previewHeight === 5 ? [`${dim("1    ")}${accent(truncate("## Check your changes", previewWidth - 5))}`] : []),
+          ...diffLines.map(([marker, content, foreground, background]) => {
+            const prefix = `2 ${marker}  `;
+            const body = content.padEnd(previewWidth - prefix.length);
+            return color(`${background};${foreground}`, prefix) + color(`${background};97`, body);
+          }),
+          ...(previewHeight === 5 ? [dim("\u2500".repeat(previewWidth))] : []),
+        ];
+        write("\n".repeat(rows - row - previewHeight - 1));
+        write(previewLines.map(line => margin + line + "\n").join(""));
+        write("\n");
+        row = rows;
       }
       footerRow = Math.max(rows, row);
       write("\n".repeat(Math.max(0, rows - row)) + margin + footerText);
@@ -357,7 +420,7 @@ async function choose(title, subtitle, items, selected = 0, isHome = false) {
           if ((button & 32) !== 0) {
             const folder = folderLinks.get(y);
             const link = y === footerRow && footerLinks.find(({ start, end }) => x >= start && x < end);
-            const target = !isHome && y === 2 && x >= 3 && x <= 14 ? "back"
+            const target = !isHome && !confirmPreview && y === 2 && x >= 3 && x <= 14 ? "back"
               : folder && x >= folder.start && x < folder.end ? "folder:" + y
               : link ? "key:" + link.key : itemRows.includes(y) && x >= 3 && x <= (process.stdout.columns || 80) - 3
                 ? "row:" + y : "";
@@ -369,7 +432,7 @@ async function choose(title, subtitle, items, selected = 0, isHome = false) {
             selected = (selected + ((button & 1) === 0 ? -1 : 1) + selectableCount) % selectableCount;
             draw(true);
           } else if ((button & 3) === 0 && mouse[4] === "M") {
-            if (!isHome && y === 2 && Number(mouse[2]) <= 14) {
+            if (!isHome && !confirmPreview && y === 2 && x <= 14) {
               finish(-1);
               return;
             }
@@ -417,7 +480,7 @@ async function choose(title, subtitle, items, selected = 0, isHome = false) {
         return;
       }
       else if (key === "\r" || key === "\n") {
-        if (items[selected]?.preview) return;
+        if (items[selected]?.preview && !confirmPreview) return;
         finish(isHome && items.length === 3 ? items.findIndex(item => item.key === "a") : selected);
         return;
       } else if (key === "q" || key === "\u0003" || key === "\u001b") {
@@ -476,9 +539,11 @@ async function settingsMenu() {
   }));
   await choose(
     "Color theme",
-    "Choose a theme with the arrows or mouse. Go back to save.",
+    "Preview with the arrows or mouse. Press Enter to save.",
     themeItems,
     Object.keys(themes).indexOf(previous),
+    false,
+    true,
   );
   if (settings.theme !== previous) saveSettings();
 }
