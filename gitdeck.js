@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { spawn, spawnSync } = require("node:child_process");
+const { StringDecoder } = require("node:string_decoder");
 const { version } = require("./package.json");
 
 const isWin = process.platform === "win32";
@@ -284,12 +285,29 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
   process.stdin.resume();
   process.stdout.write("\x1b[?1003h\x1b[?1006h");
   return new Promise((resolve) => {
-    const selectableCount = isHome ? Math.max(1, items.length - 3) : items.length;
+    const repoCount = isHome ? items.length - 3 : items.length;
+    const itemIndices = Array.from({ length: repoCount }, (_, index) => index);
+    let visibleItems = itemIndices;
+    let searchQuery = null;
+    let selectionBeforeSearch = selected;
     let itemRows = [];
     const folderLinks = new Map();
     let footerRow, footerLinks;
     let hover = "";
     let inputBuffer = "";
+    const inputDecoder = new StringDecoder("utf8");
+    const moveSelection = offset => {
+      if (!visibleItems.length) return;
+      const position = visibleItems.indexOf(selected);
+      selected = visibleItems[(position + offset + visibleItems.length) % visibleItems.length];
+    };
+    const filterProjects = query => {
+      searchQuery = query;
+      const term = query.trim().toLowerCase();
+      visibleItems = itemIndices.filter(index => items[index].label.toLowerCase().includes(term));
+      selected = visibleItems[0] ?? -1;
+      hover = "";
+    };
     const finish = (choice) => {
       process.stdin.off("data", onData);
       process.stdout.off("resize", draw);
@@ -305,13 +323,13 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
       const columns = process.stdout.columns || 80;
       const width = Math.max(8, columns - 5);
       const margin = "  ";
+      const searching = searchQuery !== null;
       let row = isHome || confirmPreview
-        ? mainFrame(subtitle, width, margin, write, confirmPreview ? title : undefined)
+        ? mainFrame(searching ? `Search projects: ${searchQuery}▏` : subtitle, width, margin, write, confirmPreview ? title : undefined)
         : frame(title, subtitle, dim, "Esc", hover === "back", write);
       itemRows = [];
       folderLinks.clear();
       const rows = process.stdout.rows || 24;
-      const repoCount = isHome ? items.length - 3 : items.length;
       const roomBelowHeader = rows - row;
       const previewSpacing = 2;
       const previewHeight = confirmPreview && width >= 24 && roomBelowHeader >= 3 + previewSpacing + 1
@@ -319,7 +337,7 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
         : 0;
       const reservedRows = previewHeight ? previewHeight + previewSpacing : 1;
       const capacity = Math.max(1, roomBelowHeader - reservedRows);
-      const first = Math.max(0, Math.min(selected, repoCount - 1) - capacity + 1);
+      const first = Math.max(0, visibleItems.indexOf(selected) - capacity + 1);
       const drawItem = (item, i) => {
         const rowForItem = row++;
         itemRows[i] = rowForItem;
@@ -359,10 +377,15 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
           : "  " + paintedLabel + gap + paintedHint + padding + accent(shortcut);
         write(margin + (active ? cyan("\u258c") : " ") + content + "\n");
       };
-      items.slice(first, Math.min(repoCount, first + capacity))
-        .forEach((item, offset) => drawItem(item, first + offset));
-      const shortcuts = isHome
-        ? [["A Add repo", "a"], ["E Edit", "e"], ["S Settings", "s"],
+      visibleItems.slice(first, first + capacity).forEach(index => drawItem(items[index], index));
+      if (searching && !visibleItems.length) {
+        write(margin + dim(truncate("No matching projects", width)) + "\n");
+        row++;
+      }
+      const shortcuts = searching
+        ? [["Esc close search", "\x1b"], ["Enter shell", "\r"], ["Up/Down move"]]
+        : isHome
+        ? [["/ Search", "/"], ["A Add repo", "a"], ["E Edit", "e"], ["S Settings", "s"],
            ["Q Quit", "q"], ["Enter shell", "\r"], ["Up/Down move"]]
         : confirmPreview
           ? [["Enter to save", "\r"], ["Q Back", "q"], ["Up/Down preview"]]
@@ -424,8 +447,9 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
       previousLines = lines;
     };
     draw();
-    const onData = (buffer) => {
-      inputBuffer += buffer.toString();
+    const onInput = text => {
+      inputBuffer += text;
+      if (!inputBuffer) return;
       const mouseStart = inputBuffer.indexOf("\x1b[<");
       if (mouseStart >= 0) {
         const mouseEnd = inputBuffer.slice(mouseStart).search(/[Mm]/);
@@ -449,7 +473,7 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
               draw(true);
             }
           } else if ((button & 64) !== 0 && mouse[4] === "M") {
-            selected = (selected + ((button & 1) === 0 ? -1 : 1) + selectableCount) % selectableCount;
+            moveSelection((button & 1) === 0 ? -1 : 1);
             draw(true);
           } else if ((button & 3) === 0 && mouse[4] === "M") {
             if (!isHome && !confirmPreview && y === 2 && x <= 14) {
@@ -459,7 +483,7 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
             if (y === footerRow) {
               const x = Number(mouse[2]);
               const link = footerLinks.find(({ start, end }) => x >= start && x < end);
-              if (link) onData(Buffer.from(link.key));
+              if (link) onInput(link.key);
               return;
             }
             const folderLink = folderLinks.get(y);
@@ -481,25 +505,39 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
         if (inputBuffer) {
           const remaining = inputBuffer;
           inputBuffer = "";
-          onData(Buffer.from(remaining));
+          onInput(remaining);
         }
         return;
       }
       if (inputBuffer.startsWith("\x1b[<")) return;
       const key = inputBuffer;
       inputBuffer = "";
-      if (key === "\u001b[A" || key === "k") selected = (selected - 1 + selectableCount) % selectableCount;
-      else if (key === "\u001b[B" || key === "j") selected = (selected + 1) % selectableCount;
-      else if (isHome && key.toLowerCase() === "e" && selected < items.length - 3) {
+      const searching = searchQuery !== null;
+      if (key === "\u001b[A" || (!searching && key === "k")) moveSelection(-1);
+      else if (key === "\u001b[B" || (!searching && key === "j")) moveSelection(1);
+      else if (searching && key === "\x1b") {
+        searchQuery = null;
+        visibleItems = itemIndices;
+        selected = selectionBeforeSearch;
+        hover = "";
+      } else if (isHome && !searching && /^\/[^\p{Cc}]*$/u.test(key)) {
+        selectionBeforeSearch = selected;
+        filterProjects(key.slice(1));
+      } else if (searching && (key === "\x7f" || key === "\b")) {
+        filterProjects(Array.from(searchQuery).slice(0, -1).join(""));
+      } else if (searching && /^[^\p{Cc}]+$/u.test(key)) {
+        filterProjects(searchQuery + key);
+      } else if (!searching && isHome && key.toLowerCase() === "e" && selected < repoCount) {
         finish({ edit: selected });
         return;
       }
-      else if (items.some((item) => item.key && key.toLowerCase() === item.key)) {
+      else if (!searching && items.some((item) => item.key && key.toLowerCase() === item.key)) {
         const shortcutItem = items.find((item) => item.key && key.toLowerCase() === item.key);
         finish(items.indexOf(shortcutItem));
         return;
       }
       else if (key === "\r" || key === "\n") {
+        if (searching && selected < 0) return;
         if (items[selected]?.preview && !confirmPreview) return;
         finish(isHome && items.length === 3 ? items.findIndex(item => item.key === "a") : selected);
         return;
@@ -509,6 +547,7 @@ async function choose(title, subtitle, items, selected = 0, isHome = false, conf
       }
       draw(true);
     };
+    const onData = buffer => onInput(inputDecoder.write(buffer));
     process.stdin.on("data", onData);
     process.stdout.on("resize", draw);
   });

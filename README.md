@@ -37,6 +37,7 @@ Use the arrow keys or mouse wheel to move through a menu, then press **Enter** o
 
 | Screen | Key | Action |
 | --- | --- | --- |
+| Home | `/` | Filter projects by name as you type. Press `Esc` to clear the search. |
 | Home | `A` | Add a local repository |
 | Home | `S` | Open settings and change the app theme |
 | Home | `Q` | Quit GitDeck |
