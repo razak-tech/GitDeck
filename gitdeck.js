@@ -731,7 +731,10 @@ async function main() {
         if (!fs.statSync(choice.folder).isDirectory()) throw new Error("Folder unavailable");
         const opener = isWin ? "powershell.exe" : process.platform === "darwin" ? "open" : "xdg-open";
         const args = isWin
-          ? ["-NoProfile", "-NonInteractive", "-Command", "Invoke-Item -LiteralPath $env:GITDECK_OPEN_FOLDER -ErrorAction Stop"]
+          ? [
+            "-NoProfile", "-NonInteractive", "-Command",
+            `Start-Process -FilePath explorer.exe -ArgumentList ('/n,"{0}"' -f $env:GITDECK_OPEN_FOLDER) -ErrorAction Stop`,
+          ]
           : [choice.folder];
         const result = spawnSync(opener, args, {
           encoding: "utf8",
