@@ -1,0 +1,41 @@
+{
+  "$schema": "https://raw.githubusercontent.com/JanDeDobbeleer/oh-my-posh/main/themes/schema.json",
+  "version": 3,
+  "blocks": [
+    {
+      "type": "prompt",
+      "alignment": "left",
+      "segments": [
+        {
+          "type": "status",
+          "style": "plain",
+          "foreground": "#FF7979",
+          "template": "×{{ .Code }} "
+        },
+        {
+          "type": "path",
+          "style": "plain",
+          "foreground": "#C4A5F2",
+          "foreground_templates": ["{{ .Env.GITDECK_PROMPT_FOLDER }}"],
+          "template": "{{ if eq .Env.GITDECK_NERD_FONT \"1\" }}\udb80\ude56 {{ end }}{{ .Path }}",
+          "properties": { "style": "folder" }
+        },
+        {
+          "type": "git",
+          "style": "plain",
+          "foreground": "#9ADCAF",
+          "foreground_templates": ["{{ .Env.GITDECK_PROMPT_BRANCH }}"],
+          "template": "  {{ if eq .Env.GITDECK_NERD_FONT \"1\" }}\uf126 {{ else }}git:{{ end }}{{ if .Ref }}{{ .Ref }}{{ else }}{{ .ShortHash }}{{ end }}{{ if .Upstream }} <{{ or .Env.GITDECK_PROMPT_UPSTREAM \"#A8C5FA\" }}>→ {{ .Upstream }}</>{{ end }}",
+          "properties": { "fetch_status": true }
+        },
+        {
+          "type": "text",
+          "style": "plain",
+          "foreground": "#E29BCF",
+          "foreground_templates": ["{{ .Env.GITDECK_PROMPT_SYMBOL }}"],
+          "template": "  {{ if eq .Env.GITDECK_NERD_FONT \"1\" }}\uf101{{ else }}❯{{ end }} "
+        }
+      ]
+    }
+  ]
+}

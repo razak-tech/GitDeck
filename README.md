@@ -51,6 +51,12 @@ Use the arrow keys or mouse wheel to move through a menu, then press **Enter** o
 
 When adding a project, enter the path to its repository folder. GitDeck records the repository root, even if you enter a nested folder. If a saved folder is missing or is no longer a Git repository, GitDeck warns you when you select it and lets you enter its new path. Renaming a project only changes its display name in GitDeck. In the project shell, use Git or run your usual development commands; type `exit` to return to GitDeck.
 
+### Project shell on Windows
+
+GitDeck uses its own Oh My Posh theme when `oh-my-posh` is available. Run `gll` in the project shell to list files with Git status when `eza` is installed. The built-in prompt and PowerShell file listing are available without those tools.
+
+To enable Nerd Font icons, set your Windows Terminal profile’s font face to **CaskaydiaCove NF** or another Nerd Font, then launch GitDeck in that profile with `$env:GITDECK_NERD_FONT = '1'`. The setting also enables file icons in `gll`.
+
 ## Where GitDeck stores your list
 
 GitDeck stores repository paths in a small configuration file on your device:

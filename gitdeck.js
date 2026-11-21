@@ -52,6 +52,37 @@ const yellow = (s) => color(activeTheme().warning, s);
 const bold = (s) => color("1", s);
 const inverse = (s) => color(activeTheme().selection, s);
 const nerdFont = process.env.GITDECK_NERD_FONT === "1";
+// Git from the tmux plugin; folder and status glyphs from Programmew's dotfiles.
+const projectIcons = nerdFont
+  ? { project: "\ue702", folder: "\u{F0256}", branch: "\uf126", upstream: "\u{F06C3}", changes: "\u{F03EC}" }
+  : { project: "◆", folder: "⌂", branch: "●", upstream: "↑", changes: "±" };
+
+function projectPalette() {
+  if (settings.theme === "monochrome") {
+    const { primary, secondary, muted } = activeTheme();
+    return { folder: primary, branch: secondary, upstream: muted, changes: primary, symbol: secondary };
+  }
+  return {
+    folder: "38;2;196;165;242",
+    branch: "38;2;154;220;175",
+    upstream: "38;2;168;197;250",
+    changes: "38;2;244;188;132",
+    symbol: "38;2;226;155;207",
+  };
+}
+
+function promptColor(ansi) {
+  const [, mode, value, greenValue, blueValue] = ansi.split(";").map(Number);
+  let rgb;
+  if (mode === 2) rgb = [value, greenValue, blueValue];
+  else if (mode === 5 && value >= 232) rgb = Array(3).fill(8 + (value - 232) * 10);
+  else if (mode === 5) {
+    const levels = [0, 95, 135, 175, 215, 255];
+    const index = value - 16;
+    rgb = [levels[Math.floor(index / 36)], levels[Math.floor(index / 6) % 6], levels[index % 6]];
+  } else rgb = Array(3).fill(ansi === "97" ? 255 : ansi === "90" ? 128 : 205);
+  return `#${Buffer.from(rgb).toString("hex")}`;
+}
 
 const glyphs = {
   G: [" ███ ", "█   █", "█    ", "█ ███", " ███ "],
@@ -120,6 +151,18 @@ function branchLabel(dir) {
   return `${branchAt(dir)}  →  ${upstreamAt(dir)}`;
 }
 
+function workingTreeStatus(dir) {
+  const result = git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch", "--ahead-behind", "-uall"], dir);
+  if (result.status !== 0) return null;
+  const [header, ...entries] = result.stdout.split("\0");
+  let changed = 0;
+  for (let i = 0; i < entries.length && entries[i]; i++) {
+    changed++;
+    if (/[RC]/.test(entries[i].slice(0, 2))) i++;
+  }
+  return { header, changed };
+}
+
 function projectHint(repo) {
   const root = repositoryRoot(repo.path);
   if (!root) return [{ text: "Path unavailable", paint: yellow }];
@@ -127,16 +170,11 @@ function projectHint(repo) {
   const monochrome = settings.theme === "monochrome";
   const paintUpstream = monochrome ? dim : text => color("38;5;151", text);
   const paintPath = monochrome ? dim : text => color("38;5;253", text);
-  const status = git(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--branch", "--ahead-behind", "-uall"], root);
+  const status = workingTreeStatus(root);
   let summary = "Status unavailable";
   let paintStatus = yellow;
-  if (status.status === 0) {
-    const [header, ...entries] = status.stdout.split("\0");
-    let changed = 0;
-    for (let i = 0; i < entries.length && entries[i]; i++) {
-      changed++;
-      if (/[RC]/.test(entries[i].slice(0, 2))) i++;
-    }
+  if (status) {
+    const { header, changed } = status;
     const ahead = upstream === "no upstream" || header.endsWith(" [gone]")
       ? "–"
       : Number(header.match(/\[(?:ahead (\d+))(?:, behind \d+)?\]$/)?.[1] || 0);
@@ -730,20 +768,85 @@ function startProjectStatusBar() {
   };
 }
 
-async function openShell(repo) {
-  process.stdin.setRawMode(false);
+function renderProjectShell(repo) {
   const local = branchAt(repo.path);
   const upstream = upstreamAt(repo.path);
-  frame("Project shell", repo.path, cyan, "exit");
-  process.stdout.write(`  ${accent("LOCAL BRANCH   ")}   ${green(local)}\n`);
-  process.stdout.write(`  ${accent("TRACKING BRANCH")}   ${upstream === "no upstream" ? yellow(upstream) : cyan(upstream)}\n\n`);
-  process.stdout.write(`  ${dim("The prompt shows the folder, local branch, and tracking branch. Type ")}${accent("exit")}${dim(" to return.")}\n\n`);
+  const status = workingTreeStatus(repo.path);
+  const palette = projectPalette();
+  const muted = activeTheme().muted;
+  let changes = "Unavailable";
+  let changeColor = muted;
+  if (status) {
+    const { changed } = status;
+    changes = changed ? `${changed} ${changed === 1 ? "file" : "files"} changed` : "Clean";
+    changeColor = changed ? palette.changes : palette.branch;
+  }
+  const artwork = [
+    `    ${dim("╭──────────╮")}`,
+    `  ${cyan("╭──────────╮")} ${dim("│")}`,
+    `  ${cyan("│")} ${accent("●──┬───●")} ${cyan("│")} ${dim("│")}`,
+    `  ${cyan("│")}    ${green("╰─●")}   ${cyan("│")} ${dim("│")}`,
+    `  ${cyan("│")}        ${accent(projectIcons.branch)} ${cyan("│")} ${dim("│")}`,
+    `  ${cyan("╰──────────┴")}${dim("─╯")}`,
+  ];
+  const details = [
+    [projectIcons.folder, "Folder", repo.path, palette.folder],
+    [projectIcons.branch, "Branch", local, palette.branch],
+    [projectIcons.upstream, "Upstream", upstream, upstream === "no upstream" ? muted : palette.upstream],
+    [projectIcons.changes, "Changes", changes, changeColor],
+  ];
+  const columns = process.stdout.columns || 80;
+  const terminalRows = process.stdout.rows || 24;
+  let mascot = "";
+  if (isWin && process.env.WT_SESSION && columns >= 74 && terminalRows >= 16) {
+    try {
+      mascot = fs.readFileSync(path.join(__dirname, "assets", "project-octocat.sixel"), "ascii");
+    } catch { /* Keep the character artwork when the image asset is unavailable. */ }
+  }
+  const showArtwork = !mascot && columns >= 60 && terminalRows >= 12;
+  let artWidth = 0;
+  if (mascot) artWidth = 30;
+  else if (showArtwork) artWidth = Math.max(...artwork.map(line => visibleText(line).length)) + 3;
+  const labelWidth = Math.max(...details.map(([, label]) => label.length));
+  const valueWidth = Math.max(1, columns - artWidth - labelWidth - 11);
+  const rule = "─".repeat(labelWidth + 4);
+  const card = [dim(`╭${rule}╮`)];
+  for (const [icon, label, value, ansi] of details) {
+    card.push(`${dim("│")} ${color(ansi, icon)} ${bold(label.padEnd(labelWidth))} ${dim("│")}  ${color(ansi, truncate(value, valueWidth))}`);
+  }
+  card.push(dim(`╰${rule}╯`));
+  // Reserve eight rows for the 172 × 114 terminal image.
+  if (mascot) card.push("", "");
+  const rows = card.map((line, index) => {
+    const art = showArtwork ? artwork[index] : "";
+    return `  ${art}${" ".repeat(artWidth - visibleText(art).length)}${line}`;
+  });
+  const title = truncate(repoName(repo), Math.max(1, columns - 14));
+  clear();
+  const screen = `${renderProjectStatusBar(columns)}\n  ${cyan(projectIcons.project)} ${bold(title)}  ${dim("[exit]")}\n\n${rows.join("\n")}\n\n`;
+  const image = mascot ? `${esc}4;3H${mascot}${esc}${rows.length + 5};1H` : "";
+  return new Promise(resolve => process.stdout.write(screen + image, resolve));
+}
+
+async function openShell(repo) {
+  process.stdin.setRawMode(false);
+  await renderProjectShell(repo);
 
   let shell;
   let args = [];
+  let env = process.env;
   if (isWin) {
     const pwsh = path.join(process.env.ProgramFiles || "C:/Program Files", "PowerShell", "7", "pwsh.exe");
     shell = fs.existsSync(pwsh) ? pwsh : "powershell.exe";
+    const palette = projectPalette();
+    env = {
+      ...process.env,
+      GITDECK_PROMPT_THEME: path.join(__dirname, "gitdeck.omp.json"),
+      GITDECK_PROMPT_FOLDER: promptColor(palette.folder),
+      GITDECK_PROMPT_BRANCH: promptColor(palette.branch),
+      GITDECK_PROMPT_UPSTREAM: promptColor(palette.upstream),
+      GITDECK_PROMPT_SYMBOL: promptColor(palette.symbol),
+    };
     const promptScript = [
       "if ($PSVersionTable.PSVersion.Major -ge 7) {",
       "  try {",
@@ -760,15 +863,31 @@ async function openShell(repo) {
       "  $upstreamBranch = (& git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>$null | Out-String).Trim()",
       "  $escape = [char]27",
       `  $reset = "$escape[0m"`,
-      `  $primary = "$escape[${activeTheme().primary}m"`,
-      `  $accent = "$escape[${activeTheme().secondary}m"`,
+      `  $folderColor = "$escape[${palette.folder}m"`,
+      `  $branchColor = "$escape[${palette.branch}m"`,
+      `  $upstreamColor = "$escape[${palette.upstream}m"`,
+      `  $symbolColor = "$escape[${palette.symbol}m"`,
       `  $muted = "$escape[${activeTheme().muted}m"`,
       `  $danger = "$escape[${activeTheme().danger}m"`,
-      `  $status = if ($lastCommandSucceeded) { "$primary○" } else { "$danger×" }`,
-      `  $tracking = if ($upstreamBranch) { " $muted→ $accent$upstreamBranch" } else { '' }`,
-      `  Write-Host "$status $primary➜ $folderName $muted git:($accent$localBranch$muted)$tracking$reset"`,
-      `  return "$primary❯$reset "`,
+      `  $status = if ($lastCommandSucceeded) { "$symbolColor○" } else { "$danger×" }`,
+      `  $tracking = if ($upstreamBranch) { " $upstreamColor→ $upstreamBranch" } else { '' }`,
+      `  return "$status $folderColor$folderName $muted git:($branchColor$localBranch$muted)$tracking $symbolColor❯$reset "`,
       "}",
+      "function global:gll {",
+      "  $listing = Get-Command eza -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1",
+      "  if ($listing) {",
+      "    $icons = if ($env:GITDECK_NERD_FONT -eq '1') { 'auto' } else { 'never' }",
+      "    & $listing.Source --long --git \"--icons=$icons\" @args",
+      "  } else { Get-ChildItem @args }",
+      "}",
+      "try {",
+      "  $posh = Get-Command oh-my-posh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1",
+      "  if ($posh -and (Test-Path -LiteralPath $env:GITDECK_PROMPT_THEME -PathType Leaf)) {",
+      "    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+      "    $init = & $posh.Source init pwsh --config $env:GITDECK_PROMPT_THEME 2>$null",
+      "    if ($LASTEXITCODE -eq 0 -and $init) { Invoke-Expression ($init -join \"`n\") }",
+      "  }",
+      "} catch { }",
     ].join("\n");
     args = ["-NoLogo", "-NoExit", "-EncodedCommand", Buffer.from(promptScript, "utf16le").toString("base64")];
   } else {
@@ -776,7 +895,7 @@ async function openShell(repo) {
   }
   const stopStatusBar = startProjectStatusBar();
   try {
-    const child = spawn(shell, args, { cwd: repo.path, stdio: "inherit", windowsHide: false });
+    const child = spawn(shell, args, { cwd: repo.path, env, stdio: "inherit", windowsHide: false });
     await new Promise((resolve, reject) => {
       child.once("error", reject);
       child.once("exit", resolve);
