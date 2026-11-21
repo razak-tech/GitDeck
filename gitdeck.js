@@ -51,6 +51,7 @@ const red = (s) => color(activeTheme().danger, s);
 const yellow = (s) => color(activeTheme().warning, s);
 const bold = (s) => color("1", s);
 const inverse = (s) => color(activeTheme().selection, s);
+const nerdFont = process.env.GITDECK_NERD_FONT === "1";
 
 const glyphs = {
   G: [" ███ ", "█   █", "█    ", "█ ███", " ███ "],
@@ -666,7 +667,70 @@ async function showStatus(repo) {
   await waitKey();
 }
 
-function openShell(repo) {
+function renderProjectStatusBar(columns) {
+  const now = new Date();
+  const date = now.toLocaleDateString("en-GB", { weekday: "long", day: "2-digit", month: "short", year: "numeric" });
+  const time = now.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const minutes = Math.floor(os.uptime() / 60);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  let uptime = `${minutes % 60}m`;
+  if (days) uptime = `${days}d ${hours % 24}h`;
+  else if (hours) uptime = `${hours}h ${minutes % 60}m`;
+
+  const uptimeLabel = `${nerdFont ? "\u{F0109}" : "Up"} ${uptime}`;
+  const dateLabel = nerdFont ? `\u{F00ED} ${date}` : date;
+  const section = "GitDeck / Project shell";
+  const width = Math.max(time.length, columns - 4);
+  const rightOptions = [`${uptimeLabel}  ${dateLabel} ${time}`, `${uptimeLabel}  ${time}`, time];
+  const right = rightOptions.find(option => section.length + 2 + Array.from(option).length <= width) || time;
+  const rightWidth = Array.from(right).length;
+  const leftSpace = width - rightWidth - 2;
+  const left = leftSpace >= section.length ? section : leftSpace > 0 ? truncate("GitDeck", leftSpace) : "";
+  const padding = " ".repeat(width - left.length - rightWidth);
+  const theme = activeTheme();
+  const monochrome = settings.theme === "monochrome";
+  const background = theme.selection.replace(/;1$/, "");
+  const metadata = monochrome ? "37" : "38;2;217;205;235";
+  return `${esc}${background}m${esc}2K  ${esc}1;97m${left}${esc}22;${metadata}m${padding}${right.slice(0, -time.length)}${esc}1;${theme.secondary}m${time}${esc}0m`;
+}
+
+function startProjectStatusBar() {
+  const output = process.stdout;
+  if (!output.isTTY || process.env.TERM === "dumb") return () => {};
+
+  let pinned = false;
+  let timer;
+  const draw = (resize = false) => {
+    if (output.rows < 3 || output.columns < 9) {
+      if (pinned) output.write(`${esc}r`);
+      pinned = false;
+      return;
+    }
+    // Keep the project header outside the region where shell output scrolls.
+    const margins = resize || !pinned ? `${esc}2;${output.rows}r` : "";
+    output.write(`\x1b7${margins}${esc}1;1H${renderProjectStatusBar(output.columns)}\x1b8`);
+    pinned = true;
+  };
+  const onResize = () => draw(true);
+  const schedule = () => {
+    timer = setTimeout(() => {
+      draw();
+      schedule();
+    }, 60_000 - Date.now() % 60_000);
+    timer.unref();
+  };
+  draw();
+  output.on("resize", onResize);
+  schedule();
+  return () => {
+    clearTimeout(timer);
+    output.off("resize", onResize);
+    if (pinned) output.write(`${esc}r`);
+  };
+}
+
+async function openShell(repo) {
   process.stdin.setRawMode(false);
   const local = branchAt(repo.path);
   const upstream = upstreamAt(repo.path);
@@ -710,11 +774,17 @@ function openShell(repo) {
   } else {
     shell = process.env.SHELL || "bash";
   }
-  const child = spawn(shell, args, { cwd: repo.path, stdio: "inherit", windowsHide: false });
-  return new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", () => { process.stdin.pause(); resolve(); });
-  });
+  const stopStatusBar = startProjectStatusBar();
+  try {
+    const child = spawn(shell, args, { cwd: repo.path, stdio: "inherit", windowsHide: false });
+    await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", resolve);
+    });
+  } finally {
+    stopStatusBar();
+    process.stdin.pause();
+  }
 }
 
 async function repoMenu(repo, repos) {
